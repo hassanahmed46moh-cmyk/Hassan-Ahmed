@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101a17">
+  <title>Eight Ball — Pool Practice</title>
+  <style>
+    :root { color-scheme: dark; --bg:#101a17; --panel:#1a2823; --muted:#a9bab1; --mint:#a9f0c4; --gold:#ffd27a; }
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; color:#f4f7f4; background:radial-gradient(ellipse at 50% -20%,#28453a 0,transparent 58%),var(--bg); font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; }
+    main { width:min(1100px,100%); margin:auto; padding:28px 20px 36px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:18px; margin-bottom:18px; }
+    .brand { display:flex; align-items:center; gap:13px; }
+    .mark { width:42px;height:42px;display:grid;place-items:center;border-radius:50%;background:#111;color:white;border:3px solid #fff;font-weight:800;box-shadow:0 0 0 3px #8cd8a8; }
+    h1 { margin:0;font-size:clamp(1.35rem,4vw,2rem);letter-spacing:-.04em; }
+    .subtitle { color:var(--muted);font-size:.92rem; }
+    .status { padding:8px 13px;border:1px solid #35483f;border-radius:999px;color:var(--mint);font-size:.88rem;white-space:nowrap; }
+    .table-wrap { padding:clamp(8px,2vw,18px); background:#263c32;border:1px solid #486353;border-radius:18px;box-shadow:0 22px 65px #0007; }
+    canvas { display:block;width:100%;height:auto;border-radius:9px;touch-action:none;cursor:crosshair; }
+    .controls { display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:15px 2px 0; }
+    .hint { color:var(--muted);font-size:.91rem; }
+    button { border:1px solid #557363;background:#23372e;color:#f5fff8;border-radius:10px;padding:10px 15px;font:inherit;font-weight:650;cursor:pointer;transition:background .15s,transform .15s; }
+    button:hover { background:#31513f;transform:translateY(-1px); }
+    button:focus-visible { outline:3px solid var(--mint);outline-offset:3px; }
+    .cards { display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:12px;margin-top:16px; }
+    .card { padding:14px 16px;background:var(--panel);border:1px solid #2f4339;border-radius:12px; }
+    .card strong { display:block;margin-bottom:3px;color:var(--mint);font-size:.83rem;text-transform:uppercase;letter-spacing:.08em; }
+    .card span { color:var(--muted);font-size:.9rem; }
+    .ball-counts { display:flex;gap:20px;align-items:center; }
+    .count { color:#f4f7f4!important;font-variant-numeric:tabular-nums; }
+    footer { margin-top:17px;color:#82948a;font-size:.8rem;text-align:center; }
+    @media(max-width:650px) { main{padding:18px 12px 28px}.cards{grid-template-columns:1fr 1fr}.card:first-child{grid-column:1/-1}.hint{flex:1 1 100%}.status{font-size:.78rem} }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><div class="mark" aria-hidden="true">8</div><div><h1>Eight Ball</h1><div class="subtitle">A little pool practice, right in your browser.</div></div></div>
+      <div class="status" id="gameStatus" aria-live="polite">Practice table · 15 balls</div>
+    </header>
+    <section class="table-wrap" aria-label="Pool table game">
+      <canvas id="table" width="900" height="520" aria-label="Pool table. Drag back from the cue ball and release to shoot."></canvas>
+    </section>
+    <div class="controls">
+      <div class="hint" id="hint">Drag back from the cue ball, then release to shoot. Sink the 8-ball to finish.</div>
+      <button id="reset" type="button">New rack</button>
+    </div>
+    <section class="cards" aria-label="Game information">
+      <div class="card"><strong>On the table</strong><div class="ball-counts"><span class="count" id="solidsCount">Solids · 7</span><span class="count" id="stripesCount">Stripes · 7</span></div></div>
+      <div class="card"><strong>How to play</strong><span>Pull away from the cue ball to aim and set your shot power.</span></div>
+      <div class="card"><strong>Practice mode</strong><span>No fouls or scorekeeping — just line up another shot.</span></div>
+    </section>
+    <footer>Standalone pool practice game. No connection to or interaction with other games.</footer>
+  </main>
+<script>
+(() => {
+  'use strict';
+  const canvas = document.querySelector('#table');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const R = 12;
+  const rail = { left: 62, right: 838, top: 54, bottom: 466 };
+  const pockets = [
+    {x:62,y:54},{x:450,y:48},{x:838,y:54},
+    {x:62,y:466},{x:450,y:472},{x:838,y:466}
+  ];
+  const colors = ['#f4cf42','#2586db','#d94a3f','#8052b7','#ef8d36','#3a9a61','#bd4d85'];
+  let balls = [], pointer = null, dragging = false, shotPower = 0, isMoving = false, done = false;
+  const status = document.querySelector('#gameStatus');
+  const hint = document.querySelector('#hint');
+
+  function makeBall(x,y,kind,num) { return {x,y,vx:0,vy:0,kind,num,r:R,alive:true}; }
+  function rack() {
+    balls = [makeBall(250,260,'cue',0)];
+    const positions = [];
+    const spacing = R * 2 + 1;
+    const apexX = 635, centerY = 260;
+    for (let row=0; row<5; row++) for(let col=0; col<=row; col++)
+      positions.push({x:apexX+row*spacing*.866,y:centerY+(col-row/2)*spacing});
+    // Keep the 8-ball in the middle; mix the remaining balls across the rack.
+    const nums = [1,2,3,4,8,5,6,7,9,10,11,12,13,14,15];
+    positions.forEach((p,i) => {
+      const n = nums[i], kind = n===8 ? 'eight' : n<8 ? 'solid' : 'stripe';
+      balls.push(makeBall(p.x,p.y,kind,n));
+    });
+    done = false; pointer = null; dragging = false; shotPower = 0;
+    hint.textContent = 'Drag back from the cue ball, then release to shoot. Sink the 8-ball to finish.';
+    updateCounts();
+  }
+  function updateCounts() {
+    const solids = balls.filter(b=>b.alive && b.kind==='solid').length;
+    const stripes = balls.filter(b=>b.alive && b.kind==='stripe').length;
+    document.querySelector('#solidsCount').textContent = `Solids · ${solids}`;
+    document.querySelector('#stripesCount').textContent = `Stripes · ${stripes}`;
+    const remaining = balls.filter(b=>b.alive && b.kind!=='cue').length;
+    status.textContent = done ? 'Rack complete · Nice shot!' : `Practice table · ${remaining} ball${remaining===1?'':'s'}`;
+  }
+  function cueBall() { return balls.find(b=>b.kind==='cue' && b.alive); }
+  function position(e) {
+    const rect=canvas.getBoundingClientRect();
+    return {x:(e.clientX-rect.left)*W/rect.width,y:(e.clientY-rect.top)*H/rect.height};
+  }
+  canvas.addEventListener('pointerdown', e => {
+    if(isMoving || done) return;
+    const cue=cueBall(); if(!cue) return;
+    pointer=position(e); dragging=true; canvas.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  canvas.addEventListener('pointermove', e => { if(dragging){pointer=position(e); draw();} });
+  canvas.addEventListener('pointerup', e => {
+    if(!dragging) return;
+    pointer=position(e); dragging=false;
+    const cue=cueBall(); if(cue){
+      const dx=cue.x-pointer.x, dy=cue.y-pointer.y, dist=Math.hypot(dx,dy);
+      if(dist>5){const power=Math.min(dist,175);cue.vx=dx/dist*(power*.105);cue.vy=dy/dist*(power*.105);isMoving=true;}
+    }
+    pointer=null;
+  });
+  canvas.addEventListener('pointercancel',()=>{dragging=false;pointer=null;});
+  document.querySelector('#reset').addEventListener('click',rack);
+
+  function drawTable() {
+    ctx.clearRect(0,0,W,H);
+    // Outer wood rails and green cloth.
+    ctx.fillStyle='#563a25';ctx.fillRect(22,18,856,484);
+    ctx.fillStyle='#805333';ctx.fillRect(31,27,838,466);
+    ctx.fillStyle='#176342';ctx.fillRect(rail.left,rail.top,rail.right-rail.left,rail.bottom-rail.top);
+    ctx.fillStyle='#19704a';ctx.fillRect(rail.left+7,rail.top+7,rail.right-rail.left-14,rail.bottom-rail.top-14);
+    // Subtle felt weave and table diamonds.
+    ctx.strokeStyle='#ffffff0b';ctx.lineWidth=1;
+    for(let x=rail.left+18;x<rail.right;x+=24){ctx.beginPath();ctx.moveTo(x,rail.top+8);ctx.lineTo(x,rail.bottom-8);ctx.stroke();}
+    ctx.fillStyle='#e8d8a0';
+    [185,320,580,715].forEach(x=>{ctx.beginPath();ctx.arc(x,35,3,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.arc(x,485,3,0,Math.PI*2);ctx.fill();});
+    [151,260,369].forEach(y=>{ctx.beginPath();ctx.arc(39,y,3,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.arc(861,y,3,0,Math.PI*2);ctx.fill();});
+    // Head string.
+    ctx.strokeStyle='#ffffff48';ctx.setLineDash([5,6]);ctx.beginPath();ctx.moveTo(290,rail.top+8);ctx.lineTo(290,rail.bottom-8);ctx.stroke();ctx.setLineDash([]);
+    pockets.forEach(p=>{ctx.fillStyle='#10100d';ctx.beginPath();ctx.arc(p.x,p.y,20,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#a8794b';ctx.lineWidth=3;ctx.stroke();});
+  }
+  function drawBall(b) {
+    if(!b.alive)return;
+    ctx.save();ctx.translate(b.x,b.y);
+    ctx.shadowColor='#08140f88';ctx.shadowBlur=5;ctx.shadowOffsetY=3;
+    ctx.fillStyle=b.kind==='cue'?'#f7f5e9':b.kind==='eight'?'#171717':colors[(b.num-1)%7];
+    ctx.beginPath();ctx.arc(0,0,R,0,Math.PI*2);ctx.fill();ctx.shadowColor='transparent';ctx.shadowOffsetY=0;
+    if(b.kind==='stripe'){
+      ctx.save();ctx.beginPath();ctx.arc(0,0,R-0.5,0,Math.PI*2);ctx.clip();ctx.fillStyle='#fff9e9';ctx.fillRect(-R,-6,R*2,12);ctx.restore();
+      ctx.strokeStyle=colors[(b.num-1)%7];ctx.lineWidth=3;ctx.beginPath();ctx.arc(0,0,R-1,0,Math.PI*2);ctx.stroke();
+    }
+    const label=b.kind==='cue'?'':String(b.num);
+    if(label){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(0,0,5.3,0,Math.PI*2);ctx.fill();ctx.fillStyle='#101410';ctx.font='bold 7px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,0,.4);}
+    ctx.fillStyle='#ffffff70';ctx.beginPath();ctx.arc(-4,-5,2.4,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  }
+  function drawAim() {
+    if(!dragging || !pointer || isMoving)return;
+    const cue=cueBall();if(!cue)return;
+    const dx=cue.x-pointer.x,dy=cue.y-pointer.y,dist=Math.hypot(dx,dy);if(dist<3)return;
+    const nx=dx/dist,ny=dy/dist;
+    ctx.save();ctx.strokeStyle='#fff9c9';ctx.lineWidth=2;ctx.setLineDash([8,7]);
+    ctx.beginPath();ctx.moveTo(cue.x+nx*(R+3),cue.y+ny*(R+3));ctx.lineTo(cue.x+nx*190,cue.y+ny*190);ctx.stroke();ctx.setLineDash([]);
+    const power=Math.min(dist,175);ctx.strokeStyle='#ffd27a';ctx.lineWidth=5;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(cue.x,cue.y);ctx.lineTo(cue.x-nx*power*.45,cue.y-ny*power*.45);ctx.stroke();ctx.restore();
+  }
+  function draw(){drawTable();balls.forEach(drawBall);drawAim();}
+
+  function physics() {
+    if(!isMoving)return;
+    let moving=false;
+    for(const b of balls){
+      if(!b.alive)continue;
+      b.x+=b.vx;b.y+=b.vy;
+      b.vx*=.986;b.vy*=.986;
+      if(Math.hypot(b.vx,b.vy)<.055){b.vx=0;b.vy=0;}else moving=true;
+      // Pocket capture, including the six corner/side pockets.
+      for(const p of pockets){if(Math.hypot(b.x-p.x,b.y-p.y)<19){
+        if(b.kind==='cue'){b.alive=false;setTimeout(()=>{if(!done){b.x=250;b.y=260;b.vx=b.vy=0;b.alive=true;updateCounts();}},650);}
+        else {b.alive=false;if(b.kind==='eight'){done=true;hint.textContent='8-ball down! Start a new rack whenever you’re ready.';}}
+        updateCounts();break;
+      }}
+      if(!b.alive)continue;
+      if(b.x<rail.left+R){b.x=rail.left+R;b.vx=Math.abs(b.vx)*.88;}
+      if(b.x>rail.right-R){b.x=rail.right-R;b.vx=-Math.abs(b.vx)*.88;}
+      if(b.y<rail.top+R){b.y=rail.top+R;b.vy=Math.abs(b.vy)*.88;}
+      if(b.y>rail.bottom-R){b.y=rail.bottom-R;b.vy=-Math.abs(b.vy)*.88;}
+    }
+    for(let i=0;i<balls.length;i++)for(let j=i+1;j<balls.length;j++){
+      const a=balls[i],b=balls[j];if(!a.alive||!b.alive)continue;
+      const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy),min=a.r+b.r;
+      if(d<min&&d>0){
+        const nx=dx/d,ny=dy/d,overlap=(min-d)/2;
+        a.x-=nx*overlap;a.y-=ny*overlap;b.x+=nx*overlap;b.y+=ny*overlap;
+        const rel=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;
+        if(rel>0){a.vx-=rel*nx;a.vy-=rel*ny;b.vx+=rel*nx;b.vy+=rel*ny;}
+      }
+    }
+    isMoving=moving;
+    if(!isMoving)updateCounts();
+  }
+  function frame(){physics();draw();requestAnimationFrame(frame);}
+  rack();frame();
+})();
+</script>
+</body>
+</html>
